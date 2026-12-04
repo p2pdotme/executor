@@ -2,11 +2,13 @@ import { z } from 'zod';
 
 // One increment-mode event. Prizerail stores eventId per campaign and ignores
 // repeats, so the order id is the natural key: a WS replay or BullMQ retry
-// can never double-count.
+// can never double-count. walletAddress is shown publicly next to the entrant
+// (display only); the private HMAC entrantId stays the entrant's identity.
 export type PrizerailEntryEvent = {
     entrantId: string;
     entries: number;
     eventId: string;
+    walletAddress?: string;
 };
 
 const drawingRefSchema = z

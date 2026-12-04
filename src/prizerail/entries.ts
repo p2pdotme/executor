@@ -1,4 +1,5 @@
 import { createHmac } from 'crypto';
+import { getAddress, isAddress } from 'ethers';
 
 // Prizerail accepts `entries` as an integer in [1, 4_294_967_295] (uint32).
 export const MAX_ENTRIES = 4_294_967_295;
@@ -13,6 +14,18 @@ const USDC_UNITS = 1_000_000n;
  */
 export function entrantIdFor(address: string, hmacKey: string): string {
     return createHmac('sha256', hmacKey).update(address.trim().toLowerCase()).digest('hex');
+}
+
+/**
+ * The wallet to show beside an entrant on Prizerail's leaderboard and winners
+ * page, so anyone can check a winner on-chain. Display only: Prizerail never
+ * pays to it and it is not part of the draw. EIP-55 checksummed; undefined for
+ * anything that is not an EVM address, so a bad value never blocks an entry.
+ */
+export function walletAddressFor(address: string): string | undefined {
+    const trimmed = address.trim();
+    if (!isAddress(trimmed)) return undefined;
+    return getAddress(trimmed.toLowerCase());
 }
 
 /**
