@@ -60,6 +60,18 @@ describe('PrizerailClient.sendIncrementEntries', () => {
         });
     });
 
+    test('passes walletAddress through on each entrant', async () => {
+        const { client, calls } = makeClient([jsonResponse(200, INCREMENT_OK)]);
+        await client.sendIncrementEntries([
+            { entrantId: 'abc', entries: 5, eventId: 'order-9', walletAddress: '0xAbC' },
+            { entrantId: 'def', entries: 1, eventId: 'order-10' },
+        ]);
+        expect(JSON.parse(String(calls[0].init.body)).entrants).toEqual([
+            { entrantId: 'abc', entries: 5, eventId: 'order-9', walletAddress: '0xAbC' },
+            { entrantId: 'def', entries: 1, eventId: 'order-10' },
+        ]);
+    });
+
     test('rejects an empty batch without calling the API', async () => {
         const { client, calls } = makeClient([]);
         await expect(client.sendIncrementEntries([])).rejects.toThrow(/empty/);

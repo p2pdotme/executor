@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { entrantIdFor, entriesForOrder, MAX_ENTRIES } from '../../src/prizerail/entries';
+import { entrantIdFor, entriesForOrder, MAX_ENTRIES, walletAddressFor } from '../../src/prizerail/entries';
 
 const KEY = 'test-hmac-key-with-enough-length';
 const ADDR = '0xAbCdEf0000000000000000000000000000000001';
@@ -45,5 +45,25 @@ describe('entriesForOrder', () => {
     test('caps at the Prizerail uint32 maximum', () => {
         const huge = BigInt(MAX_ENTRIES) * 1_000_000n * 10n;
         expect(entriesForOrder(huge)).toBe(MAX_ENTRIES);
+    });
+});
+
+describe('walletAddressFor', () => {
+    test('returns the EIP-55 checksummed form of a lowercase address', () => {
+        expect(walletAddressFor('0x52908400098527886e0f7030069857d2e4169ee7')).toBe(
+            '0x52908400098527886E0F7030069857D2E4169EE7',
+        );
+    });
+
+    test('trims surrounding whitespace', () => {
+        expect(walletAddressFor('  0x52908400098527886e0f7030069857d2e4169ee7 ')).toBe(
+            '0x52908400098527886E0F7030069857D2E4169EE7',
+        );
+    });
+
+    test('returns undefined for anything that is not an EVM address', () => {
+        expect(walletAddressFor('')).toBeUndefined();
+        expect(walletAddressFor('not-a-wallet')).toBeUndefined();
+        expect(walletAddressFor('0x1234')).toBeUndefined();
     });
 });

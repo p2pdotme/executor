@@ -7,9 +7,10 @@ import { initPrizerailEntryQueue, PRIZERAIL_ENTRY_QUEUE_NAME } from '../prizerai
 import { PRIZERAIL_ENTRY_JOB_NAME, PrizerailEntryJobData } from '../types';
 import { PrizerailClient } from '../../prizerail/client';
 import { classifyEntryFailure } from '../../prizerail/failures';
-import { entrantIdFor } from '../../prizerail/entries';
+import { entrantIdFor, walletAddressFor } from '../../prizerail/entries';
 import { getPrizerailStore } from '../../prizerail/db';
 import type { PrizerailConfig } from '../../prizerail/config';
+import type { PrizerailEntryEvent } from '../../prizerail/types';
 
 const LOCK_DURATION_MS = 60_000;
 // Plain HTTPS calls with no shared nonce, so a little parallelism is safe.
@@ -20,6 +21,20 @@ const CLIENT_MAX_ATTEMPTS = 2;
 
 export function eventIdForOrder(orderId: string): string {
     return `order-${orderId}`;
+}
+
+// The private HMAC id stays the entrant's identity; the wallet rides along for
+// display so winners can be verified on-chain. Prizerail keeps the stored
+// wallet when an event leaves it out, so a non-EVM user just shows no wallet.
+export function entryEventForOrder(
+    orderId: string,
+    user: string,
+    entries: number,
+    hmacKey: string,
+): PrizerailEntryEvent {
+    const event = { entrantId: entrantIdFor(user, hmacKey), entries, eventId: eventIdForOrder(orderId) };
+    const walletAddress = walletAddressFor(user);
+    return walletAddress ? { ...event, walletAddress } : event;
 }
 
 // Entries are not chain transactions, so DRY_RUN does not gate them against
@@ -41,7 +56,8 @@ async function sendEntry(
         return;
     }
 
-    const entrantId = entrantIdFor(user, prizerail.entrantHmacKey);
+    const event = entryEventForOrder(orderId, user, entries, prizerail.entrantHmacKey);
+    const { entrantId } = event;
     if (shouldSkipForDryRun(config.dryRun, prizerail.isSandbox)) {
         logger.info(
             `prizerail-entry[DRY_RUN]: would send orderId=${orderId} entries=${entries} entrant=${entrantId.slice(0, 12)}…`,
@@ -53,9 +69,7 @@ async function sendEntry(
     // a retry re-sends (deduped by eventId) and the map is already there.
     await getPrizerailStore(config).rememberEntrant(prizerail.campaignSlug, entrantId, user);
 
-    const res = await client.sendIncrementEntries([
-        { entrantId, entries, eventId: eventIdForOrder(orderId) },
-    ]);
+    const res = await client.sendIncrementEntries([event]);
     const outcome = res.duplicates > 0 ? 'duplicate (already counted)' : 'counted';
     logger.info(
         `prizerail-entry: orderId=${orderId} entries=${entries} → ${outcome} drawing=${res.drawing?.id ?? '?'} cutoff=${res.drawing?.cutoffAt ?? '?'} drawingEntrants=${res.entrantCount ?? '?'} drawingEntries=${res.totalEntries ?? '?'}`,
