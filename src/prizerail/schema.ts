@@ -60,6 +60,34 @@ CREATE TABLE IF NOT EXISTS prizerail_drawings_done (
     PRIMARY KEY (campaign, drawing_id)
 );
 
+-- One row per order sent (or tried) as draw entries: the audit trail of who
+-- got how many tickets for which order. status is an EntryStatus
+-- (prizerail/entryLedger.ts); 'failed' rows are orders whose tickets were never
+-- counted and still need a retry. No row = the order never reached the worker
+-- (or ran under DRY_RUN).
+CREATE TABLE IF NOT EXISTS prizerail_entries (
+    campaign    TEXT        NOT NULL,
+    order_id    TEXT        NOT NULL,
+    entrant_id  TEXT        NOT NULL,
+    wallet      TEXT        NOT NULL,
+    entries     BIGINT      NOT NULL,
+    event_id    TEXT        NOT NULL,
+    status      TEXT        NOT NULL,
+    attempts    INTEGER     NOT NULL DEFAULT 0,
+    last_error  TEXT,
+    drawing_id  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (campaign, order_id)
+);
+
+CREATE INDEX IF NOT EXISTS prizerail_entries_unsent
+    ON prizerail_entries (campaign, updated_at)
+    WHERE status IN ('pending', 'retrying', 'failed', 'rejected');
+
+CREATE INDEX IF NOT EXISTS prizerail_entries_wallet
+    ON prizerail_entries (campaign, wallet);
+
 -- Unpaid rows written before the release gate existed have never been
 -- evaluated. Block them until a scan does: every row of a drawing that is
 -- still being scanned (cleared on the next tick), and any row Prizerail was

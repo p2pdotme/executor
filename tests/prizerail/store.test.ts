@@ -51,6 +51,47 @@ run('PrizerailStore', () => {
         await store.deleteCampaign(SLUG);
     });
 
+    const attempt = {
+        campaign: SLUG,
+        orderId: '101',
+        entrantId: 'ent-a',
+        wallet: '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        entries: 50,
+        eventId: 'order-101',
+    };
+
+    test('entry ledger: pending → retrying → failed, listed as not given', async () => {
+        await store.recordEntryAttempt(attempt);
+        await store.recordEntryOutcome(SLUG, '101', { status: 'retrying', error: 'HTTP 500' });
+        await store.recordEntryAttempt(attempt);
+        await store.recordEntryOutcome(SLUG, '101', { status: 'failed', error: 'HTTP 502' });
+        const [row] = await store.listEntries(SLUG, ['failed']);
+        expect(row.orderId).toBe('101');
+        expect(row.wallet).toBe('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+        expect(row.entries).toBe(50);
+        expect(row.attempts).toBe(2);
+        expect(row.lastError).toBe('HTTP 502');
+    });
+
+    test('entry ledger: a retried failure that lands becomes counted, and stays counted', async () => {
+        await store.backfillFailedEntry(attempt, 8, 'HTTP 500');
+        await store.recordEntryAttempt(attempt);
+        await store.recordEntryOutcome(SLUG, '101', { status: 'counted', drawingId: 'd9' });
+        await store.recordEntryOutcome(SLUG, '101', { status: 'failed', error: 'late' });
+        await store.recordEntryAttempt(attempt);
+        const [row] = await store.listEntries(SLUG, ['counted']);
+        expect(row.drawingId).toBe('d9');
+        expect(row.lastError).toBe('HTTP 500');
+        expect(await store.listEntries(SLUG, ['failed', 'pending'])).toEqual([]);
+    });
+
+    test('entry ledger: backfill never overwrites a row the worker wrote', async () => {
+        await store.recordEntryAttempt(attempt);
+        await store.recordEntryOutcome(SLUG, '101', { status: 'counted', drawingId: 'd1' });
+        expect(await store.backfillFailedEntry(attempt, 8, 'HTTP 500')).toBe(false);
+        expect((await store.listEntries(SLUG, ['counted'])).length).toBe(1);
+    });
+
     test('entrant map: remember and resolve, case-insensitive wallet', async () => {
         await store.rememberEntrant(SLUG, 'ent-a', '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
         await store.rememberEntrant(SLUG, 'ent-a', '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'); // idempotent

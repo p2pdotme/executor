@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import { PRIZERAIL_SCHEMA_SQL } from './schema';
 import type { PayoutDecision, PayoutStatus } from './payout';
 import type { WinnerRecord } from './winners';
+import { truncateError, type EntryAttempt, type EntryOutcome, type EntryRow, type EntryStatus } from './entryLedger';
 
 // Postgres-backed ledger for the Prizerail programme: the entrant map
 // (pseudonymous id → wallet) and one row per winner carrying its payout
@@ -432,7 +433,89 @@ export class PrizerailStore {
     }
 
     /** Test helper: wipe one campaign's rows. */
+    // ── per-order entry ledger ──────────────────────────────────────────
+
+    /**
+     * Record that an order's entries are about to be sent. First sight
+     * inserts 'pending'; a retry bumps attempts and moves the row back to
+     * 'pending'. A row already counted stays counted.
+     */
+    async recordEntryAttempt(a: EntryAttempt): Promise<void> {
+        await this.pool.query(
+            `INSERT INTO prizerail_entries (campaign, order_id, entrant_id, wallet, entries, event_id, status, attempts)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending', 1)
+             ON CONFLICT (campaign, order_id) DO UPDATE SET
+                 attempts   = prizerail_entries.attempts + 1,
+                 status     = CASE WHEN prizerail_entries.status IN ('counted', 'duplicate')
+                                   THEN prizerail_entries.status ELSE 'pending' END,
+                 updated_at = now()`,
+            [a.campaign, a.orderId, a.entrantId, a.wallet.toLowerCase(), a.entries, a.eventId],
+        );
+    }
+
+    async recordEntryOutcome(campaign: string, orderId: string, outcome: EntryOutcome): Promise<void> {
+        const counted = 'drawingId' in outcome;
+        const drawingId = 'drawingId' in outcome ? outcome.drawingId : null;
+        const error = 'error' in outcome ? truncateError(outcome.error) : null;
+        await this.pool.query(
+            `UPDATE prizerail_entries SET
+                 status     = $3,
+                 drawing_id = COALESCE($4, drawing_id),
+                 last_error = CASE WHEN $5::text IS NULL THEN last_error ELSE $5 END,
+                 updated_at = now()
+             WHERE campaign = $1 AND order_id = $2
+               -- a late failure must never undo a counted row
+               AND ($6::boolean OR status NOT IN ('counted', 'duplicate'))`,
+            [
+                campaign,
+                orderId,
+                outcome.status,
+                drawingId,
+                error,
+                counted,
+            ],
+        );
+    }
+
+    /**
+     * Backfill one order whose job gave up before this table existed. Never
+     * overwrites a row the worker already wrote.
+     */
+    async backfillFailedEntry(a: EntryAttempt, attempts: number, error: string): Promise<boolean> {
+        const res = await this.pool.query(
+            `INSERT INTO prizerail_entries (campaign, order_id, entrant_id, wallet, entries, event_id, status, attempts, last_error)
+             VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8)
+             ON CONFLICT (campaign, order_id) DO NOTHING`,
+            [a.campaign, a.orderId, a.entrantId, a.wallet.toLowerCase(), a.entries, a.eventId, attempts, truncateError(error)],
+        );
+        return (res.rowCount ?? 0) > 0;
+    }
+
+    async listEntries(campaign: string, statuses: readonly EntryStatus[]): Promise<EntryRow[]> {
+        const res = await this.pool.query(
+            `SELECT * FROM prizerail_entries
+             WHERE campaign = $1 AND status = ANY($2::text[])
+             ORDER BY created_at`,
+            [campaign, [...statuses]],
+        );
+        return res.rows.map((r: RawRow) => ({
+            campaign: String(r.campaign),
+            orderId: String(r.order_id),
+            entrantId: String(r.entrant_id),
+            wallet: String(r.wallet),
+            entries: Number(r.entries),
+            eventId: String(r.event_id),
+            status: String(r.status) as EntryStatus,
+            attempts: Number(r.attempts),
+            lastError: text(r.last_error),
+            drawingId: text(r.drawing_id),
+            createdAt: new Date(r.created_at as string).toISOString(),
+            updatedAt: new Date(r.updated_at as string).toISOString(),
+        }));
+    }
+
     async deleteCampaign(campaign: string): Promise<void> {
+        await this.pool.query(`DELETE FROM prizerail_entries WHERE campaign = $1`, [campaign]);
         await this.pool.query(`DELETE FROM prizerail_winners WHERE campaign = $1`, [campaign]);
         await this.pool.query(`DELETE FROM prizerail_entrants WHERE campaign = $1`, [campaign]);
         await this.pool.query(`DELETE FROM prizerail_drawings_done WHERE campaign = $1`, [campaign]);

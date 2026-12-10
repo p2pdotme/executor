@@ -9,6 +9,7 @@ import { PrizerailClient } from '../../prizerail/client';
 import { classifyEntryFailure } from '../../prizerail/failures';
 import { entrantIdFor, walletAddressFor } from '../../prizerail/entries';
 import { getPrizerailStore } from '../../prizerail/db';
+import { failureStatus, type EntryOutcome } from '../../prizerail/entryLedger';
 import type { PrizerailConfig } from '../../prizerail/config';
 import type { PrizerailEntryEvent } from '../../prizerail/types';
 
@@ -44,6 +45,22 @@ export function shouldSkipForDryRun(dryRun: boolean, isSandbox: boolean): boolea
     return dryRun && !isSandbox;
 }
 
+// The entries already went through (or the failure is already being handled):
+// a ledger write error is logged, never allowed to change the job's outcome.
+async function recordOutcome(
+    config: ExecutorConfig,
+    prizerail: PrizerailConfig,
+    orderId: string,
+    outcome: EntryOutcome,
+): Promise<void> {
+    try {
+        await getPrizerailStore(config).recordEntryOutcome(prizerail.campaignSlug, orderId, outcome);
+    } catch (err: unknown) {
+        const reason = err instanceof Error ? err.message : String(err);
+        logger.error(`prizerail-entry: orderId=${orderId} could not record status=${outcome.status}: ${reason}`);
+    }
+}
+
 async function sendEntry(
     data: PrizerailEntryJobData,
     config: ExecutorConfig,
@@ -67,10 +84,26 @@ async function sendEntry(
 
     // Record the reverse map BEFORE the call: if we crash between the two,
     // a retry re-sends (deduped by eventId) and the map is already there.
-    await getPrizerailStore(config).rememberEntrant(prizerail.campaignSlug, entrantId, user);
+    const store = getPrizerailStore(config);
+    await store.rememberEntrant(prizerail.campaignSlug, entrantId, user);
+    // Per-order ledger row, also before the call: a failure below always has
+    // a row to mark, so every order without its tickets shows up in the DB.
+    await store.recordEntryAttempt({
+        campaign: prizerail.campaignSlug,
+        orderId,
+        entrantId,
+        wallet: user,
+        entries,
+        eventId: event.eventId,
+    });
 
     const res = await client.sendIncrementEntries([event]);
-    const outcome = res.duplicates > 0 ? 'duplicate (already counted)' : 'counted';
+    const duplicate = res.duplicates > 0;
+    await recordOutcome(config, prizerail, orderId, {
+        status: duplicate ? 'duplicate' : 'counted',
+        drawingId: res.drawing?.id ?? null,
+    });
+    const outcome = duplicate ? 'duplicate (already counted)' : 'counted';
     logger.info(
         `prizerail-entry: orderId=${orderId} entries=${entries} → ${outcome} drawing=${res.drawing?.id ?? '?'} cutoff=${res.drawing?.cutoffAt ?? '?'} drawingEntrants=${res.entrantCount ?? '?'} drawingEntries=${res.totalEntries ?? '?'}`,
     );
@@ -106,6 +139,8 @@ export function startPrizerailEntryWorker(config: ExecutorConfig): void {
                 const kind = classifyEntryFailure(err);
                 const reason = err instanceof Error ? err.message : String(err);
                 logger.error(`prizerail-entry: orderId=${job.data.orderId} ${kind} failure: ${reason}`);
+                const status = failureStatus(kind, job.attemptsMade, job.opts.attempts ?? 1);
+                await recordOutcome(config, prizerail, job.data.orderId, { status, error: reason });
                 if (kind === 'permanent') {
                     // The request itself is wrong (or this eventId is already
                     // taken): retrying cannot help. Alert and complete the job.
